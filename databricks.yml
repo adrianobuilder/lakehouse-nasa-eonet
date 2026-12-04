@@ -1,0 +1,65 @@
+bundle:
+  name: lakehouse-nasa-eonet
+  databricks_cli_version: ">= 1.0.0"
+
+variables:
+  catalog:
+    description: Catalogo proprio do ambiente para landing, Bronze, Silver e Gold.
+    default: eonet_dev
+
+sync:
+  exclude:
+    - tests/**
+
+resources:
+  jobs:
+    eonet_pipeline:
+      name: lakehouse-nasa-eonet
+      max_concurrent_runs: 1
+      performance_target: PERFORMANCE_OPTIMIZED
+      tags:
+        aidevkit_project: ai-dev-kit
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: inicio
+          default: "2025-01-01"
+        - name: fim
+          default: "2025-12-31"
+        - name: extrair
+          default: "sim"
+        - name: project_root
+          default: ${workspace.file_path}
+      tasks:
+        - task_key: bronze_incendios
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze.py
+            base_parameters:
+              categoria: wildfires
+        - task_key: bronze_tempestades
+          depends_on:
+            - task_key: bronze_incendios
+          timeout_seconds: 1200
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze.py
+            base_parameters:
+              categoria: severeStorms
+        - task_key: silver
+          depends_on:
+            - task_key: bronze_incendios
+            - task_key: bronze_tempestades
+          timeout_seconds: 900
+          notebook_task:
+            notebook_path: ./notebooks/02_silver.py
+        - task_key: gold
+          depends_on:
+            - task_key: silver
+          timeout_seconds: 900
+          notebook_task:
+            notebook_path: ./notebooks/03_gold.py
+
+targets:
+  dev:
+    default: true
+    mode: development
