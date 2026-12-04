@@ -20,6 +20,17 @@ python -m src.eonet --categoria wildfires --inicio 2025-01-01 --fim 2025-01-31
 
 O extrator divide o período em janelas mensais inclusivas e consulta os estados aberto e encerrado. Para cada resposta, confere o array `events`, preserva o JSON original e imprime a contagem e o caminho do arquivo. A categoria e as datas organizam a landing. O nome do arquivo registra a hora da coleta UTC e identifica o snapshot em futuras reexecuções.
 
+## Diagnóstico da coleta inicial
+
+Em 04/12/2026, a coleta local de todo o ano de 2025 completou 12 janelas por categoria, com aproximadamente 3,3 MB de JSON bruto.
+
+| Categoria | Registros recebidos | IDs distintos |
+| --- | ---: | ---: |
+| Incêndios florestais | 4.038 | 4.038 |
+| Tempestades severas | 111 | 97 |
+
+As 14 ocorrências repetidas de IDs de tempestades entre as janelas mostram por que a Silver precisa preparar uma linha por evento antes do `MERGE`. Também foram encontrados 85 incêndios com encerramento registrado antes da primeira observação. Na Silver, a proposta é sinalizar esses casos e manter os registros para as contagens. A Gold de duração usará apenas intervalos válidos. Esses valores descrevem a coleta local e podem mudar em novas consultas.
+
 ## Arquitetura prevista
 
 | Notebook Databricks | Entrada e saída |
