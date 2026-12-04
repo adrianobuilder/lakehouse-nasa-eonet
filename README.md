@@ -31,16 +31,56 @@ Em 04/12/2026, a coleta local de todo o ano de 2025 completou 12 janelas por cat
 
 As 14 ocorrências repetidas de IDs de tempestades entre as janelas mostram por que a Silver precisa preparar uma linha por evento antes do `MERGE`. Também foram encontrados 85 incêndios com encerramento registrado antes da primeira observação. Na Silver, a proposta é sinalizar esses casos e manter os registros para as contagens. A Gold de duração usará apenas intervalos válidos. Esses valores descrevem a coleta local e podem mudar em novas consultas.
 
-## Arquitetura prevista
+## Arquitetura e tabelas
+
+```mermaid
+flowchart LR
+    api["NASA EONET"] --> landing["Landing · JSON original"]
+    landing --> incendios["Bronze · incêndios"]
+    landing --> tempestades["Bronze · tempestades"]
+    incendios --> silver["Silver · eventos por ID"]
+    tempestades --> silver
+    silver --> mensal["Gold · eventos por mês"]
+    silver --> duracao["Gold · encerramentos por categoria"]
+```
 
 | Notebook Databricks | Entrada e saída |
 | --- | --- |
-| `01_bronze` | API → volume `landing` → tabela Bronze por categoria, com linhagem e checkpoint separados. |
-| `02_silver` | Bronze → uma linha por ID, com schema, regras de qualidade e `MERGE` por versão de coleta e conteúdo. |
-| `03_gold` | Silver → duas tabelas analíticas, com comentários e reconciliação das contagens. |
+| `01_bronze` | API → volume `bronze.landing` → `bronze.wildfires_raw` e `bronze.severestorms_raw`. Cada tabela tem uma linha por resposta. O Auto Loader controla arquivos processados com um checkpoint por categoria. |
+| `02_silver` | Bronze → `silver.eventos`. Tipagem explícita, uma linha por ID, regras de qualidade e `MERGE` por versão. |
+| `03_gold` | Silver → `gold.eventos_por_mes` e `gold.encerramentos_por_categoria`, com comentários e reconciliação das contagens. |
 
-O Job no bundle usará duas tarefas Bronze com o mesmo notebook, uma para cada categoria. A Silver aguardará as duas cargas e a Gold será executada após a Silver. A repetição do mesmo lote deve demonstrar um segundo `MERGE` com zero linhas afetadas.
+O bundle define duas tarefas Bronze com o mesmo notebook. A de incêndios roda primeiro para provisionar o catálogo, os schemas e os volumes antes da tarefa de tempestades. A Silver depende das duas tarefas. A Gold depende da Silver. O Job é Serverless, iniciado sob demanda, e tem limite de uma execução concorrente.
 
-## Estado do projeto
+## Contrato Silver e regras de qualidade
 
-O extrator e a validação local da landing são a primeira etapa. Os notebooks, a execução no Databricks e as evidências Bronze → Silver → Gold serão incorporados nas etapas seguintes. A integração de código ocorre em `dev`, com promoção a `main` por pull request. Antes de publicar, serão conferidos os arquivos preparados para envio e o histórico Git, e será executada a varredura de segredos.
+- **Chave e versão.** O grão é um evento por ID da NASA EONET. Como a resposta não fornece um horário de revisão do registro, a versão é a coleta em UTC registrada no nome do snapshot. Um hash dos campos normalizados permite detectar mudanças de conteúdo.
+- **Deduplicação.** A Silver compara todos os snapshots da Bronze e seleciona a coleta mais recente por ID, com desempate pelo arquivo de origem. Acusa conflito quando há conteúdos diferentes para o mesmo ID e versão. O `MERGE` insere um ID novo ou atualiza quando a coleta é mais recente e o hash mudou.
+- **Qualidade.** IDs ausentes, eventos sem observação válida e eventos sem categoria são rejeitados. Um encerramento malformado ou anterior à primeira observação é sinalizado. O evento continua na contagem e fica fora do cálculo de duração. Cada regra informa sua contagem na saída do Job. As contagens por regra podem se sobrepor.
+- **Escopo Gold.** Considere a primeira observação dentro do recorte em UTC. O evento entra uma vez em cada categoria válida que lhe foi atribuída. A duração é a diferença em dias entre a primeira observação do recorte e o encerramento informado, calculada somente para intervalos válidos. Um encerramento posterior ao fim do recorte pode entrar porque a janela seleciona observações.
+
+## Rodar no Databricks
+
+Pré-requisitos: Databricks Free Edition com acesso Serverless, permissão para criar catálogo no Unity Catalog, Databricks CLI ≥ 1.0 e perfil de autenticação local. A API EONET foi acessada sem chave a partir do Job. Use um catálogo próprio por ambiente. O nome padrão do target `dev` é `eonet_dev`.
+
+Na raiz de um clone, autentique o seu ambiente e valide o bundle. Substitua o host de exemplo pelo endereço do seu workspace. Esse valor fica no perfil local.
+
+```sh
+databricks auth login --host https://seu-workspace.cloud.databricks.com --profile eonet
+databricks bundle validate --strict -t dev -p eonet
+databricks bundle deploy -t dev -p eonet
+databricks bundle run eonet_pipeline -t dev -p eonet --params inicio=2025-01-01,fim=2025-12-31,extrair=sim
+databricks bundle run eonet_pipeline -t dev -p eonet --params inicio=2025-01-01,fim=2025-12-31,extrair=nao
+```
+
+O parâmetro `extrair=sim` captura snapshots novos para a janela solicitada. `extrair=nao` seleciona os snapshots mais recentes já disponíveis nas janelas mensais exatas, preserva os checkpoints e permite repetir o mesmo lote. Se uma janela estiver faltando, verifique a disponibilidade da API e execute novamente com extração habilitada. Alterar o catálogo exige validar e fazer deploy com `--var catalog=nome_do_catalogo`. O parâmetro por tarefa `categoria` seleciona a tabela, o caminho e o checkpoint.
+
+## Colaboração e segurança
+
+O trabalho entra em `dev` com commits por etapa. A versão estável é promovida a `main` por pull request. No Databricks, use um Git folder apontado para este repositório para revisar o código versionado. A branch Git `dev` organiza o código e o target do bundle `dev` isola o deploy.
+
+O GitHub Actions roda testes locais e Gitleaks, com acesso de leitura ao repositório. O JSON bruto e arquivos de configuração locais ficam fora do Git. Mantenha senhas, tokens e chaves nos mecanismos de autenticação da plataforma. Antes de publicar, revise os arquivos rastreados, o histórico e qualquer evidência anexada.
+
+## Resultados verificados
+
+O Job Serverless completou as quatro tarefas na carga de 2025. A Bronze registrou **4.149** ocorrências em 24 respostas. A Silver consolidou **4.135** IDs após contar 14 ocorrências repetidas. Na repetição com `extrair=nao`, a Bronze registrou zero arquivos novos e o `MERGE` afetou **zero linhas**. As duas Gold preservaram o mesmo total da Silver para cada categoria. [Evidências e conferências](docs/validacao.md)
