@@ -1,6 +1,8 @@
 # Lakehouse NASA EONET
 
-Projeto final de engenharia de dados no Databricks Free Edition. O pipeline acompanha os incêndios florestais e as tempestades severas de 2025 a partir do catálogo NASA EONET.
+Projeto final de engenharia de dados no Databricks Free Edition. O pipeline transforma o catálogo público da NASA EONET em duas tabelas para monitoramento ambiental. Uma mostra a frequência mensal de incêndios florestais e tempestades severas. A outra mede o tempo entre a primeira observação e o encerramento registrado. O recorte inicial é 2025.
+
+[Rodar no Databricks](#rodar-no-databricks) · [Consultar os resultados](#consultar-os-resultados) · [Evidências da execução](docs/validacao.md)
 
 ## Perguntas
 
@@ -9,11 +11,13 @@ Projeto final de engenharia de dados no Databricks Free Edition. O pipeline acom
 
 A análise cobre o catálogo curado pela NASA e pelas fontes indicadas em cada evento. As datas e geometrias representam registros de acompanhamento e podem ser aproximações da extensão do evento. [Documentação da API](https://eonet.gsfc.nasa.gov/docs/v3) · [Curadoria e limitações da NASA](https://eonet.gsfc.nasa.gov/what-is-eonet)
 
-## Extrair e conferir a primeira amostra
+## Clonar e testar localmente
 
-Na raiz do projeto, com Python 3.12, rode os testes locais e consulte janeiro de 2025. A API pública aceita a consulta sem chave. Os arquivos são gravados em `data/landing/`, ignorada pelo Git.
+Com Git e Python 3.12, clone a versão estável, rode os testes e consulte uma amostra de janeiro de 2025. O extrator usa a biblioteca padrão do Python. Essa amostra roda no seu computador e grava em `data/landing/`, ignorada pelo Git. A API aceita consultas sem chave.
 
 ```sh
+git clone --branch main https://github.com/adrianobuilder/lakehouse-nasa-eonet.git
+cd lakehouse-nasa-eonet
 python -m unittest discover -s tests -v
 python -m src.eonet --categoria wildfires --inicio 2025-01-01 --fim 2025-01-31
 ```
@@ -61,7 +65,7 @@ O bundle define duas tarefas Bronze com o mesmo notebook. A de incêndios roda p
 
 ## Rodar no Databricks
 
-Pré-requisitos: Databricks Free Edition com acesso Serverless, permissão para criar catálogo no Unity Catalog, Databricks CLI ≥ 1.0 e perfil de autenticação local. A API EONET foi acessada sem chave a partir do Job. Use um catálogo próprio por ambiente. O nome padrão do target `dev` é `eonet_dev`.
+Use um workspace Databricks Free Edition com acesso Serverless, permissão para criar catálogo no Unity Catalog e Databricks CLI ≥ 1.0. A API EONET foi acessada sem chave a partir do Job. Use um catálogo próprio por ambiente. O target do bundle `dev` usa `eonet_dev` por padrão. [Instalar a CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install)
 
 Na raiz de um clone, autentique o seu ambiente e valide o bundle. Substitua o host de exemplo pelo endereço do seu workspace. Esse valor fica no perfil local.
 
@@ -69,11 +73,30 @@ Na raiz de um clone, autentique o seu ambiente e valide o bundle. Substitua o ho
 databricks auth login --host https://seu-workspace.cloud.databricks.com --profile eonet
 databricks bundle validate --strict -t dev -p eonet
 databricks bundle deploy -t dev -p eonet
-databricks bundle run eonet_pipeline -t dev -p eonet --params inicio=2025-01-01,fim=2025-12-31,extrair=sim
-databricks bundle run eonet_pipeline -t dev -p eonet --params inicio=2025-01-01,fim=2025-12-31,extrair=nao
+databricks bundle run eonet_pipeline -t dev -p eonet --params "inicio=2025-01-01,fim=2025-12-31,extrair=sim"
+databricks bundle run eonet_pipeline -t dev -p eonet --params "inicio=2025-01-01,fim=2025-12-31,extrair=nao"
 ```
 
 O parâmetro `extrair=sim` captura snapshots novos para a janela solicitada. `extrair=nao` seleciona os snapshots mais recentes já disponíveis nas janelas mensais exatas, preserva os checkpoints e permite repetir o mesmo lote. Se uma janela estiver faltando, verifique a disponibilidade da API e execute novamente com extração habilitada. Alterar o catálogo exige validar e fazer deploy com `--var catalog=nome_do_catalogo`. O parâmetro por tarefa `categoria` seleciona a tabela, o caminho e o checkpoint.
+
+## Consultar os resultados
+
+No Databricks, abra **Jobs & Pipelines** e selecione `lakehouse-nasa-eonet`, com o prefixo do target de desenvolvimento. Em **Runs**, confirme o sucesso das quatro tarefas e consulte suas saídas. Na repetição com os mesmos arquivos, a Silver deve exibir `merge.num_affected_rows = 0`.
+
+No editor SQL do workspace, consulte a Gold. Se você configurou outro catálogo, substitua `eonet_dev` pelo nome usado no deploy.
+
+```sql
+SELECT categoria, mes, eventos
+FROM eonet_dev.gold.eventos_por_mes
+ORDER BY categoria, mes;
+
+SELECT categoria, eventos, com_encerramento, sem_encerramento,
+       com_duracao_valida, mediana_dias
+FROM eonet_dev.gold.encerramentos_por_categoria
+ORDER BY categoria;
+```
+
+A carga validada de 2025 produziu **4.038 incêndios** e **97 tempestades severas** na Gold. Cada tabela mostra o último recorte executado. Uma nova extração pode trazer revisões do catálogo. [Contagens e regras de qualidade](docs/validacao.md)
 
 ## Colaboração e segurança
 
