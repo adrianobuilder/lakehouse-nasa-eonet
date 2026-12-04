@@ -2,7 +2,7 @@
 
 Projeto final de engenharia de dados no Databricks Free Edition. O pipeline transforma o catálogo público da NASA EONET em duas tabelas para monitoramento ambiental. Uma mostra a frequência mensal de incêndios florestais e tempestades severas. A outra mede o tempo entre a primeira observação e o encerramento registrado. O recorte inicial é 2025.
 
-[Rodar no Databricks](#rodar-no-databricks) · [Consultar os resultados](#consultar-os-resultados) · [Evidências da execução](docs/validacao.md)
+[Rodar no Databricks](#rodar-no-databricks) · [Consultar os resultados](#consultar-os-resultados) · [Evidências e requisitos do curso](docs/validacao.md)
 
 ## Perguntas
 
@@ -96,7 +96,7 @@ FROM eonet_dev.gold.encerramentos_por_categoria
 ORDER BY categoria;
 ```
 
-A carga validada de 2025 produziu **4.038 incêndios** e **97 tempestades severas** na Gold. Cada tabela mostra o último recorte executado. Uma nova extração pode trazer revisões do catálogo. [Contagens e regras de qualidade](docs/validacao.md)
+A carga validada de 2025 produziu **4.038 incêndios** e **97 tempestades severas** na Gold. Os picos de primeiras observações foram **dezembro para incêndios (655)** e **outubro para tempestades (15)**. A mediana até o encerramento, entre os eventos com duração válida, foi de **4,21 dias** para incêndios e **8,25 dias** para tempestades. Cada tabela mostra o último recorte executado. Uma nova extração pode trazer revisões do catálogo. [Conferência entre as camadas e regras de qualidade](docs/validacao.md)
 
 ## Colaboração e segurança
 

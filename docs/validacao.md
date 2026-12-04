@@ -30,12 +30,14 @@ A Silver recebeu 4.149 registros das duas tabelas Bronze. Nenhuma linha foi reje
 | --- | ---: | --- |
 | ID ausente ou vazio | 0 | Rejeita o registro. |
 | Nenhuma observação válida | 0 | Rejeita o registro. |
-| Nenhuma categoria válida para o contrato | 0 | Rejeita o registro. |
+| Nenhum identificador de categoria | 0 | Rejeita o registro. |
 | Encerramento malformado ou anterior à primeira observação | 85 | Marca o registro, preserva sua contagem e exclui da duração. |
 
 ## Silver e Gold
 
 Cada coluna de total usa o mesmo recorte da Silver. A Gold mensal conta eventos pela primeira observação no período. A Gold de encerramentos conta todos os eventos do recorte e calcula a mediana somente sobre os intervalos válidos.
+
+Na Gold mensal, **dezembro** concentrou mais primeiras observações de incêndios (**655**) e **outubro** concentrou mais primeiras observações de tempestades severas (**15**). Por exemplo, as 18 ocorrências de tempestades na resposta da API de outubro entram na conferência da Bronze. A Gold atribui cada ID consolidado ao mês da primeira observação no recorte.
 
 | Categoria | Silver no recorte | Gold mensal | Gold encerramentos | Com encerramento | Sem encerramento | Duração válida | Mediana em dias |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -65,3 +67,20 @@ Saída do segundo `MERGE`, com `extrair=nao`:
 ```
 
 Para reproduzir a prova, execute os dois comandos de run do README em sequência e consulte a saída das quatro tarefas. O catálogo pode revisar os dados em novas extrações, então valide a reconciliação de cada execução com a sua própria landing.
+
+## Requisitos do curso
+
+| Item | Evidência no projeto |
+| --- | --- |
+| 1. Unity Catalog | A Bronze provisiona `eonet_dev` por padrão, os schemas `bronze`, `silver` e `gold` e o volume `bronze.landing`. [Criação no notebook](../notebooks/01_bronze.py) |
+| 2. Extração e landing | A extração preserva 24 respostas JSON, organizadas por categoria e janela mensal. O número de eventos é conferido por arquivo. [Extrator](../src/eonet.py) · [Conferência API, landing e Bronze](#api-landing-e-bronze) |
+| 3. Bronze parametrizada | O widget `categoria` seleciona o destino e os caminhos de landing e checkpoint no mesmo notebook. [Widgets e destinos](../notebooks/01_bronze.py) |
+| 4. Contrato e idempotência da Silver | A tabela tem tipos explícitos, comentários e uma linha por ID. O `MERGE` usa ID, versão de coleta e hash. A repetição afetou zero linhas. [Contrato e MERGE](../notebooks/02_silver.py) · [Resultado da repetição](#job-e-idempotência) |
+| 5. Qualidade da Silver | Quatro regras registram violações e tratamento. A carga rejeitou zero registros, marcou 85 encerramentos inválidos e consolidou 14 ocorrências duplicadas. [Contagens e decisões](#bronze-e-silver) |
+| 6. Duas tabelas Gold | As duas tabelas são criadas com SQL, têm comentários e reconciliam os totais por categoria com a Silver. [SQL e conferências](../notebooks/03_gold.py) · [Resultados](#silver-e-gold) |
+| 7. GitHub e Git Folder | O repositório público contém os três notebooks e o bundle, com commits por etapa. O Git Folder do Databricks acompanha a `main`. [Histórico de commits](https://github.com/adrianobuilder/lakehouse-nasa-eonet/commits/main/) |
+| 8. Job parametrizado no bundle | Há parâmetros de Job, `categoria` por tarefa Bronze e dependências entre camadas. As quatro tarefas concluíram na carga e na repetição. [Definição do Job](../databricks.yml) · [Execuções](#job-e-idempotência) |
+| 9. README | Documenta as perguntas, a API, as camadas, as decisões sobre o contrato e os comandos para reproduzir o projeto. [README](../README.md) |
+| 10. Credenciais | A NASA EONET é pública e aceita a consulta sem chave. O GitHub Actions verifica segredos no histórico e nos arquivos. [API](https://eonet.gsfc.nasa.gov/docs/v3) · [Rotina de CI](../.github/workflows/ci.yml) |
+
+[Enunciado do projeto final](https://ckoliveiraa.github.io/lakehouse-sismico/projeto-final.html)
