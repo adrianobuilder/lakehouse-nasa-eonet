@@ -1,9 +1,16 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 02 · Silver
-# MAGIC Contrato de uma linha por evento da NASA. IDs ausentes e eventos sem
-# MAGIC observação válida são rejeitados. Encerramentos incoerentes ganham uma
-# MAGIC flag e continuam disponíveis para as contagens.
+# MAGIC Lê `bronze.wildfires_raw` e `bronze.severestorms_raw` e mantém
+# MAGIC `silver.eventos` com uma linha por ID da NASA EONET. No Job, execute
+# MAGIC após as duas cargas Bronze. Use o mesmo `catalog` em todas as etapas.
+# MAGIC
+# MAGIC ## 1. Declarar o contrato
+# MAGIC
+# MAGIC O schema Delta descreve a saída. O schema do JSON orienta a leitura do
+# MAGIC payload bruto. As datas usadas nos cálculos são convertidas para UTC.
+# MAGIC A Silver consolida todos os snapshots Bronze do catálogo. O recorte
+# MAGIC analítico por data é aplicado na Gold.
 
 # COMMAND ----------
 
@@ -48,6 +55,24 @@ STRUCT<events: ARRAY<STRUCT<
                           magnitudeValue: STRING, magnitudeUnit: STRING, magnitudeDescription: STRING>>
 >>>
 """
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 2. Extrair os eventos e aplicar as regras de qualidade
+# MAGIC
+# MAGIC Cada objeto de `events` vira uma ocorrência. A contagem dessas ocorrências
+# MAGIC deve bater com a soma de `eventos_recebidos` na Bronze.
+# MAGIC
+# MAGIC | Regra | Tratamento |
+# MAGIC | --- | --- |
+# MAGIC | ID ausente ou vazio | Rejeita a ocorrência. |
+# MAGIC | Nenhuma data de observação válida | Rejeita a ocorrência. |
+# MAGIC | Nenhum identificador de categoria | Rejeita a ocorrência. |
+# MAGIC | Encerramento ilegível ou anterior à primeira observação | Sinaliza e preserva a ocorrência para contagens. A Gold exclui o intervalo da mediana de duração. |
+# MAGIC
+# MAGIC A ausência de encerramento é válida. Uma ocorrência pode violar mais de
+# MAGIC uma regra e ainda conta uma única vez em `rejeitados`.
 
 # COMMAND ----------
 
@@ -108,6 +133,24 @@ contagens = campos.agg(
 ).first().asDict()
 if contagens["linhas"] != esperados:
     raise ValueError("A extração do JSON para a Silver perdeu registros da Bronze.")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3. Escolher a versão e executar o MERGE
+# MAGIC
+# MAGIC Um evento pode aparecer em vários arquivos. Antes do `MERGE`, retenha
+# MAGIC a coleta mais recente de cada ID. O caminho do arquivo resolve empates
+# MAGIC com o mesmo conteúdo. Se o mesmo ID e horário de coleta tiverem hashes
+# MAGIC distintos, a tarefa falha para que os arquivos sejam conferidos.
+# MAGIC
+# MAGIC O `MERGE` insere IDs novos e atualiza um ID existente quando a coleta é
+# MAGIC mais recente e o conteúdo mudou. Para revisar um caso, use
+# MAGIC `arquivo_origem` e `coletado_em` para localizar a resposta na Bronze.
+# MAGIC
+# MAGIC Na saída, confira **registros Bronze = rejeitados + ocorrências
+# MAGIC duplicadas + IDs Silver**. Em uma repetição com os mesmos arquivos,
+# MAGIC `merge.num_affected_rows` deve ser zero.
 
 # COMMAND ----------
 

@@ -1,8 +1,26 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 01 · Bronze
-# MAGIC Arquiva o JSON da EONET e mantém uma linha por resposta. O checkpoint
-# MAGIC registra os arquivos já carregados para cada categoria.
+# MAGIC Da NASA EONET à tabela Delta. Cada resposta mensal permanece em JSON no
+# MAGIC volume `bronze.landing` e ocupa uma linha na Bronze. Os eventos continuam
+# MAGIC dentro do array `events`. A Silver vai transformar esse array em linhas.
+# MAGIC
+# MAGIC O Job chama este notebook para `wildfires` (incêndios) e `severeStorms`
+# MAGIC (tempestades). Os destinos são `bronze.wildfires_raw` e
+# MAGIC `bronze.severestorms_raw`, no catálogo escolhido.
+# MAGIC
+# MAGIC ## 1. Configurar a execução
+# MAGIC
+# MAGIC | Parâmetro | Como usar |
+# MAGIC | --- | --- |
+# MAGIC | `catalog` | Catálogo de desenvolvimento. As três camadas devem usar o mesmo valor. |
+# MAGIC | `inicio` e `fim` | Datas inclusivas em `AAAA-MM-DD`. O padrão cobre 2025. |
+# MAGIC | `categoria` | Uma das duas categorias. Ela determina a tabela, a pasta de landing e o checkpoint. |
+# MAGIC | `extrair` | `sim` consulta a API e grava novos arquivos. `nao` reutiliza a coleta mais recente das mesmas janelas. |
+# MAGIC | `project_root` | Raiz com `src/eonet.py`. O bundle fornece esse caminho ao Job. |
+# MAGIC
+# MAGIC Para a primeira carga, execute o Job com `extrair=sim`. Para testar a
+# MAGIC repetição, mantenha catálogo e datas e use `extrair=nao`.
 
 # COMMAND ----------
 
@@ -47,6 +65,19 @@ checkpoint = f"/Volumes/{catalog}/bronze/checkpoints/{categoria}"
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## 2. Preparar os volumes e localizar as respostas
+# MAGIC
+# MAGIC `src/eonet.py` divide o intervalo em janelas mensais e valida o JSON antes
+# MAGIC de gravar. Cada arquivo tem a data de coleta em UTC no nome. Esse valor
+# MAGIC vira a versão do evento na Silver.
+# MAGIC
+# MAGIC Se o modo `nao` acusar uma janela sem snapshot, confira o catálogo e as
+# MAGIC datas. Uma carga com datas diferentes pode gerar pastas diferentes para
+# MAGIC o mesmo mês. Use `sim` para preencher a janela ausente.
+
+# COMMAND ----------
+
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 spark.sql(f"CREATE CATALOG IF NOT EXISTS {catalog}")
 for camada in ("bronze", "silver", "gold"):
@@ -66,6 +97,19 @@ for primeiro, ultimo in janelas:
         arquivo = arquivos[-1]
         contagem = count_events(arquivo.read_bytes())
     esperado[arquivo.name] = contagem
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3. Carregar os arquivos novos com Auto Loader
+# MAGIC
+# MAGIC O checkpoint guarda quais arquivos já foram lidos. Ele é próprio de cada
+# MAGIC categoria e deve acompanhar a tabela em reexecuções. O gatilho
+# MAGIC `availableNow` processa os arquivos disponíveis e encerra a tarefa.
+# MAGIC
+# MAGIC A Bronze guarda o JSON inteiro em `payload` e a linhagem em
+# MAGIC `_source_file`. A conferência compara a contagem de eventos por arquivo
+# MAGIC com a landing. Na repetição do mesmo lote, espere `arquivos_novos=0`.
 
 # COMMAND ----------
 

@@ -1,8 +1,16 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 03 · Gold
-# MAGIC Frequência de eventos no recorte e duração até o encerramento informado.
-# MAGIC Um evento participa uma vez de cada categoria atribuída no escopo.
+# MAGIC Lê `silver.eventos` e publica duas tabelas. Rode após a Silver, usando
+# MAGIC o mesmo `catalog`. Os parâmetros `inicio` e `fim` definem o período
+# MAGIC de análise em datas inclusivas UTC.
+# MAGIC
+# MAGIC ## 1. Selecionar os eventos do recorte
+# MAGIC
+# MAGIC Inclua um evento quando ele tiver pelo menos uma observação no período.
+# MAGIC Selecione a primeira observação **dentro** do intervalo. Um evento entra
+# MAGIC uma vez por categoria do escopo que a NASA atribuiu a ele. Uma soma entre
+# MAGIC categorias pode contar o mesmo evento mais de uma vez.
 
 # COMMAND ----------
 
@@ -39,6 +47,24 @@ populacao.createOrReplaceTempView("eonet_populacao_gold")
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## 2. Criar as tabelas analíticas
+# MAGIC
+# MAGIC | Tabela | Pergunta e grão |
+# MAGIC | --- | --- |
+# MAGIC | `gold.eventos_por_mes` | Em quais meses se concentram as primeiras observações? Uma linha por categoria, mês e recorte. |
+# MAGIC | `gold.encerramentos_por_categoria` | Quantos eventos têm encerramento informado e qual a mediana do intervalo em dias? Uma linha por categoria e recorte. |
+# MAGIC
+# MAGIC A mediana usa os eventos com encerramento válido e duração maior ou
+# MAGIC igual a zero desde a primeira observação do recorte. Um encerramento
+# MAGIC pode ocorrer depois da data `fim`. `com_duracao_valida` indica quantos
+# MAGIC eventos contribuíram para a mediana.
+# MAGIC
+# MAGIC As tabelas retratam o último recorte executado. Rodar para outro período
+# MAGIC substitui a Gold anterior.
+
+# COMMAND ----------
+
 mensal = f"{catalog}.gold.eventos_por_mes"
 encerramentos = f"{catalog}.gold.encerramentos_por_categoria"
 spark.sql(f"""
@@ -71,6 +97,17 @@ SELECT inicio_recorte, fim_recorte, categoria,
 FROM duracoes
 GROUP BY inicio_recorte, fim_recorte, categoria
 """)
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 3. Conferir a Gold com a Silver
+# MAGIC
+# MAGIC Por categoria, a soma dos meses e o total de encerramentos devem bater
+# MAGIC com a população de eventos da Silver no recorte. Na tabela de
+# MAGIC encerramentos, `com_encerramento + sem_encerramento` deve igualar
+# MAGIC `eventos`. Se uma conferência falhar, compare as três contagens no
+# MAGIC mesmo intervalo e verifique se os filtros e o grão continuam iguais.
 
 # COMMAND ----------
 
