@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.databricks/
+.databrickscfg*
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+data/
+*.log
