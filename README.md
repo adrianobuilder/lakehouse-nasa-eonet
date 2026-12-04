@@ -29,7 +29,7 @@ Em 04/12/2026, a coleta local de todo o ano de 2025 completou 12 janelas por cat
 | Incêndios florestais | 4.038 | 4.038 |
 | Tempestades severas | 111 | 97 |
 
-As 14 ocorrências repetidas de IDs de tempestades entre as janelas mostram por que a Silver precisa preparar uma linha por evento antes do `MERGE`. Também foram encontrados 85 incêndios com encerramento registrado antes da primeira observação. Na Silver, a proposta é sinalizar esses casos e manter os registros para as contagens. A Gold de duração usará apenas intervalos válidos. Esses valores descrevem a coleta local e podem mudar em novas consultas.
+As 14 ocorrências repetidas de IDs de tempestades entre as janelas mostram por que a Silver prepara uma linha por evento antes do `MERGE`. A Silver sinaliza os 85 incêndios com encerramento registrado antes da primeira observação e mantém esses registros nas contagens. A Gold de duração usa apenas intervalos válidos. Esses valores descrevem a coleta local e podem mudar em novas consultas.
 
 ## Arquitetura e tabelas
 
@@ -46,9 +46,9 @@ flowchart LR
 
 | Notebook Databricks | Entrada e saída |
 | --- | --- |
-| `01_bronze` | API → volume `bronze.landing` → `bronze.wildfires_raw` e `bronze.severestorms_raw`. Cada tabela tem uma linha por resposta. O Auto Loader controla arquivos processados com um checkpoint por categoria. |
-| `02_silver` | Bronze → `silver.eventos`. Tipagem explícita, uma linha por ID, regras de qualidade e `MERGE` por versão. |
-| `03_gold` | Silver → `gold.eventos_por_mes` e `gold.encerramentos_por_categoria`, com comentários e reconciliação das contagens. |
+| [01_bronze](notebooks/01_bronze.py) | API → volume `bronze.landing` → `bronze.wildfires_raw` e `bronze.severestorms_raw`. Cada tabela tem uma linha por resposta. O Auto Loader controla arquivos processados com um checkpoint por categoria. |
+| [02_silver](notebooks/02_silver.py) | Bronze → `silver.eventos`. Tipagem explícita, uma linha por ID, regras de qualidade e `MERGE` por versão. |
+| [03_gold](notebooks/03_gold.py) | Silver → `gold.eventos_por_mes` e `gold.encerramentos_por_categoria`, com comentários e reconciliação das contagens. |
 
 O bundle define duas tarefas Bronze com o mesmo notebook. A de incêndios roda primeiro para provisionar o catálogo, os schemas e os volumes antes da tarefa de tempestades. A Silver depende das duas tarefas. A Gold depende da Silver. O Job é Serverless, iniciado sob demanda, e tem limite de uma execução concorrente.
 
