@@ -1,6 +1,7 @@
 """Exercise the Silver notebook against real Delta tables in a temporary warehouse."""
 
 import json
+import os
 import runpy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,7 +105,12 @@ def main():
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
             .config("spark.jars.repositories", "https://repo.maven.apache.org/maven2")
         )
-        spark = configure_spark_with_delta_pip(builder).getOrCreate()
+        jars = os.environ.get("EONET_DELTA_JARS")
+        if jars:
+            builder.config("spark.jars", jars)
+        else:
+            configure_spark_with_delta_pip(builder)
+        spark = builder.getOrCreate()
         try:
             verificar_incremental(spark)
         finally:
