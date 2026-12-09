@@ -13,7 +13,7 @@ jobs:
   tests:
     name: Python tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -25,6 +25,24 @@ jobs:
         run: |
           python -m compileall -q notebooks src tests
           python -m unittest discover -s tests -v
+      - name: Verify incremental Silver with Spark and Delta
+        working-directory: ${{ runner.temp }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          python -m pip install pyspark==4.0.1 delta-spark==4.0.0
+          for artifact in delta-spark_2.13 delta-storage; do
+            path="io/delta/$artifact/4.0.0/$artifact-4.0.0.jar"
+            curl -fsSL --retry 3 --retry-all-errors --max-time 30 \
+              "https://repo.maven.apache.org/maven2/$path" -o "$artifact.jar" || \
+            curl -fsSL --retry 3 --retry-all-errors --max-time 30 \
+              "https://repo1.maven.org/maven2/$path" -o "$artifact.jar"
+          done
+          sha256sum --check <<'HASHES'
+          538511702aae0ef6973a6a70af3d4543c9009f8edbed786a00737e2d3cd7f04e  delta-spark_2.13.jar
+          9bdb9fb450f1e119eba53feb427f331b0d09072d26485b8273883ad72c9a2e1d  delta-storage.jar
+          HASHES
+          export EONET_DELTA_JARS="$RUNNER_TEMP/delta-spark_2.13.jar,$RUNNER_TEMP/delta-storage.jar"
+          python "$GITHUB_WORKSPACE/tests/integration_silver.py"
 
   secrets:
     name: Secret scan

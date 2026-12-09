@@ -1,32 +1,64 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 02 · Silver
-# MAGIC Lê `bronze.wildfires_raw` e `bronze.severestorms_raw` e mantém
-# MAGIC `silver.eventos` com uma linha por ID da NASA EONET. No Job, execute
-# MAGIC após as duas cargas Bronze. Use o mesmo `catalog` em todas as etapas.
+# MAGIC Consolida uma linha por ID da NASA EONET. A primeira execução
+# MAGIC lê a versão atual das duas Bronze. Depois, a Silver lê apenas os
+# MAGIC inserts do Change Data Feed posteriores a `silver.progresso_bronze`.
 # MAGIC
-# MAGIC ## 1. Declarar o contrato
-# MAGIC
-# MAGIC O schema Delta descreve a saída. O schema do JSON orienta a leitura do
-# MAGIC payload bruto. As datas usadas nos cálculos são convertidas para UTC.
-# MAGIC A Silver consolida todos os snapshots Bronze do catálogo. O recorte
-# MAGIC analítico por data é aplicado na Gold.
+# MAGIC O Job executa esta tarefa após as duas Bronze. No uso manual, leia
+# MAGIC o mesmo catálogo e evite execuções simultâneas sobre ele.
 
 # COMMAND ----------
 
+from pathlib import Path
 import json
 import re
+import sys
 
-from pyspark.sql import Window
 from pyspark.sql import functions as F
 
 dbutils.widgets.text("catalog", "eonet_dev")
+dbutils.widgets.text("project_root", "")
 catalog = dbutils.widgets.get("catalog")
 if not re.fullmatch(r"[a-z][a-z0-9_]*", catalog):
     raise ValueError("Nome de catálogo inválido.")
 
+root = dbutils.widgets.get("project_root")
+sys.path.insert(0, root or str(Path.cwd().parent))
+from src.silver import REGRAS, aplicar_regras, contar_qualidade, normalizar_eventos, selecionar_versoes
+
 spark.conf.set("spark.sql.session.timeZone", "UTC")
 target = f"{catalog}.silver.eventos"
+progresso = f"{catalog}.silver.progresso_bronze"
+tabelas = [f"{catalog}.bronze.{nome}" for nome in ("wildfires_raw", "severestorms_raw")]
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 1. Declarar o contrato e delimitar as leituras
+# MAGIC Cada posição guarda a identidade da tabela Bronze, a identidade da
+# MAGIC Silver e a última versão aplicada. A leitura se limita a uma versão
+# MAGIC final fixa por fonte. Se uma tabela for recriada ou o histórico
+# MAGIC necessário expirar, a execução falha para permitir recuperação.
+
+# COMMAND ----------
+
+spark.sql(f"""
+CREATE TABLE IF NOT EXISTS {progresso} (
+    tabela STRING NOT NULL COMMENT 'Nome completo da Bronze acompanhada',
+    tabela_id STRING NOT NULL COMMENT 'Identidade Delta da Bronze',
+    alvo_id STRING NOT NULL COMMENT 'Identidade Delta da Silver alimentada',
+    versao BIGINT NOT NULL COMMENT 'Última versão Bronze aplicada com sucesso'
+) USING DELTA
+COMMENT 'Progresso do Change Data Feed das tabelas Bronze'
+""")
+posicoes = spark.table(progresso).collect()
+anteriores = {row.tabela: row for row in posicoes}
+if len(anteriores) != len(posicoes) or (anteriores and set(anteriores) != set(tabelas)):
+    raise ValueError("O progresso salvo não corresponde às duas tabelas Bronze.")
+if anteriores and not spark.catalog.tableExists(target):
+    raise ValueError("A Silver foi removida com progresso salvo. Reconstrua o pipeline em outro catálogo.")
+
 spark.sql(f"""
 CREATE TABLE IF NOT EXISTS {target} (
     id STRING NOT NULL COMMENT 'Identificador único do evento na NASA EONET',
@@ -46,162 +78,133 @@ USING DELTA
 COMMENT 'Eventos do catálogo NASA EONET no grão de uma linha por ID'
 """)
 
-payload_schema = """
-STRUCT<events: ARRAY<STRUCT<
-    id: STRING, title: STRING, closed: STRING,
-    categories: ARRAY<STRUCT<id: STRING>>,
-    sources: ARRAY<STRUCT<id: STRING>>,
-    geometry: ARRAY<STRUCT<date: STRING, type: STRING, coordinates: STRING,
-                          magnitudeValue: STRING, magnitudeUnit: STRING, magnitudeDescription: STRING>>
->>>
-"""
+alvo_id = spark.sql(f"DESCRIBE DETAIL {target}").first().id
+if any(posicao.alvo_id != alvo_id for posicao in anteriores.values()):
+    raise ValueError("A identidade Delta da Silver mudou. Revise o progresso antes de continuar.")
+
+# COMMAND ----------
+
+def ler_lote_bronze(tabela, anterior):
+    tabela_id = spark.sql(f"DESCRIBE DETAIL {tabela}").first().id
+    fim = spark.sql(f"DESCRIBE HISTORY {tabela} LIMIT 1").first().version
+    if anterior is None:
+        lote = spark.sql(f"SELECT * FROM {tabela} VERSION AS OF {fim}")
+        return lote, (tabela, tabela_id, alvo_id, fim)
+
+    if anterior.tabela_id != tabela_id or anterior.versao > fim:
+        raise ValueError(f"A tabela ou o histórico Bronze mudou: {tabela}")
+    if anterior.versao == fim:
+        return None, None
+
+    lote = spark.sql(f"SELECT * FROM table_changes('{tabela}', {anterior.versao + 1}, {fim})")
+    if lote.where("_change_type <> 'insert'").limit(1).count():
+        raise ValueError(f"A Bronze contém operação diferente de append: {tabela}")
+    return lote.drop("_change_type", "_commit_version", "_commit_timestamp"), (tabela, tabela_id, alvo_id, fim)
+
+
+lotes = []
+avancos = []
+for tabela in tabelas:
+    lote, avanco = ler_lote_bronze(tabela, anteriores.get(tabela))
+    if avanco is not None:
+        lotes.append(lote.select("payload", "_source_file", "coletado_em", "eventos_recebidos"))
+        avancos.append(avanco)
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 2. Extrair os eventos e aplicar as regras de qualidade
-# MAGIC
-# MAGIC Cada objeto de `events` vira uma ocorrência. A contagem dessas ocorrências
-# MAGIC deve bater com a soma de `eventos_recebidos` na Bronze.
+# MAGIC ## 2. Aplicar qualidade e escolher uma versão por ID
 # MAGIC
 # MAGIC | Regra | Tratamento |
 # MAGIC | --- | --- |
 # MAGIC | ID ausente ou vazio | Rejeita a ocorrência. |
 # MAGIC | Nenhuma data de observação válida | Rejeita a ocorrência. |
 # MAGIC | Nenhum identificador de categoria | Rejeita a ocorrência. |
-# MAGIC | Encerramento ilegível ou anterior à primeira observação | Sinaliza e preserva a ocorrência para contagens. A Gold exclui o intervalo da mediana de duração. |
+# MAGIC | Encerramento ilegível ou anterior à primeira observação | Sinaliza e preserva o evento para contagens. A Gold exclui a duração inválida. |
 # MAGIC
-# MAGIC A ausência de encerramento é válida. Uma ocorrência pode violar mais de
-# MAGIC uma regra e ainda conta uma única vez em `rejeitados`.
+# MAGIC A ausência de encerramento é válida. Uma ocorrência pode violar
+# MAGIC várias regras e conta uma vez em `rejeitados`. A coleta mais
+# MAGIC recente prevalece. A Silver avança a versão mesmo quando o hash é
+# MAGIC igual para bloquear uma revisão mais antiga que chegue depois.
 
 # COMMAND ----------
 
-bronze = spark.table(f"{catalog}.bronze.wildfires_raw").unionByName(
-    spark.table(f"{catalog}.bronze.severestorms_raw")
-)
-esperados = bronze.agg(F.coalesce(F.sum("eventos_recebidos"), F.lit(0))).first()[0]
-registros = bronze.select(
-    "coletado_em",
-    F.col("_source_file").alias("arquivo_origem"),
-    F.explode(F.from_json("payload", payload_schema)["events"]).alias("evento"),
-)
-categorias = "array_sort(array_distinct(filter(transform(evento.categories, x -> x.id), x -> x IS NOT NULL)))"
-fontes = "array_sort(array_distinct(filter(transform(evento.sources, x -> x.id), x -> x IS NOT NULL)))"
-observacoes = """
-array_sort(array_distinct(filter(
-    transform(evento.geometry, x -> try_cast(x.date AS TIMESTAMP)), x -> x IS NOT NULL
-)))
-"""
-campos = registros.select(
-    F.trim("evento.id").alias("id"),
-    F.col("evento.title").alias("titulo"),
-    F.expr(categorias).alias("categorias"),
-    F.expr(fontes).alias("fontes"),
-    F.expr(observacoes).alias("observacoes_utc"),
-    F.col("evento.closed").isNotNull().alias("encerramento_informado"),
-    F.expr("try_cast(evento.closed AS TIMESTAMP)").alias("encerrado_em"),
-    F.col("evento.closed").alias("encerramento_original"),
-    F.sort_array("evento.geometry").alias("geometrias"),
-    "coletado_em",
-    "arquivo_origem",
-).withColumn("primeira_observacao", F.array_min("observacoes_utc"))
+def aplicar_lote(bronze):
+    esperados = bronze.agg(F.coalesce(F.sum("eventos_recebidos"), F.lit(0))).first()[0]
+    campos = aplicar_regras(normalizar_eventos(bronze))
+    contagens = contar_qualidade(campos)
+    if contagens["linhas"] != esperados:
+        raise ValueError("A extração do JSON para a Silver perdeu registros da Bronze.")
 
-campos = (
-    campos
-    .withColumn("id_invalido", F.col("id").isNull() | (F.col("id") == ""))
-    .withColumn("observacao_invalida", F.col("primeira_observacao").isNull())
-    .withColumn("categoria_invalida", F.col("categorias").isNull() | (F.size("categorias") == 0))
-    .withColumn(
-        "encerramento_invalido",
-        F.col("encerramento_informado")
-        & (F.col("encerrado_em").isNull()
-           | F.coalesce(F.col("encerrado_em") < F.col("primeira_observacao"), F.lit(False))),
-    )
-    .withColumn("rejeitado", F.col("id_invalido") | F.col("observacao_invalida") | F.col("categoria_invalida"))
-)
+    origem = selecionar_versoes(campos, spark.table(target))
+    ids = origem.count()
+    metricas = {
+        "num_affected_rows": 0, "num_inserted_rows": 0,
+        "num_updated_rows": 0, "num_deleted_rows": 0,
+    }
+    if ids:
+        origem.createOrReplaceTempView("eonet_origem_merge")
+        metricas = spark.sql(f"""
+            MERGE INTO {target} AS destino
+            USING eonet_origem_merge AS origem
+            ON destino.id = origem.id
+            WHEN MATCHED AND (
+                origem.coletado_em > destino.coletado_em
+                OR (origem.coletado_em = destino.coletado_em
+                    AND origem.arquivo_origem < destino.arquivo_origem)
+            ) THEN UPDATE SET *
+            WHEN NOT MATCHED THEN INSERT *
+        """).first().asDict()
 
-regras = {
-    "id_invalido": "rejeita",
-    "observacao_invalida": "rejeita",
-    "categoria_invalida": "rejeita",
-    "encerramento_invalido": "marca e exclui do cálculo de duração",
-}
-contagens = campos.agg(
-    F.count("*").alias("linhas"),
-    F.count_if("rejeitado").alias("rejeitados"),
-    *(F.count_if(regra).alias(regra) for regra in regras),
-).first().asDict()
-if contagens["linhas"] != esperados:
-    raise ValueError("A extração do JSON para a Silver perdeu registros da Bronze.")
+    if not anteriores:
+        estado = spark.table(target).agg(F.count("*").alias("linhas"), F.countDistinct("id").alias("ids")).first()
+        if estado.linhas != estado.ids or estado.ids != ids:
+            raise ValueError("A Silver diverge dos IDs distintos válidos na leitura inicial.")
+
+    resultado = {
+        "bronze_registros": esperados,
+        "rejeitados": contagens["rejeitados"],
+        "ocorrencias_duplicadas": esperados - contagens["rejeitados"] - ids,
+        "ids_distintos_lote": ids,
+        "regras": {regra: {"violacoes": contagens[regra], "acao": acao} for regra, acao in REGRAS.items()},
+        "merge": metricas,
+    }
+    return resultado
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 3. Escolher a versão e executar o MERGE
-# MAGIC
-# MAGIC Um evento pode aparecer em vários arquivos. Antes do `MERGE`, retenha
-# MAGIC a coleta mais recente de cada ID. O caminho do arquivo resolve empates
-# MAGIC com o mesmo conteúdo. Se o mesmo ID e horário de coleta tiverem hashes
-# MAGIC distintos, a tarefa falha para que os arquivos sejam conferidos.
-# MAGIC
-# MAGIC O `MERGE` insere IDs novos e atualiza um ID existente quando a coleta é
-# MAGIC mais recente e o conteúdo mudou. Para revisar um caso, use
-# MAGIC `arquivo_origem` e `coletado_em` para localizar a resposta na Bronze.
-# MAGIC
-# MAGIC Na saída, confira **registros Bronze = rejeitados + ocorrências
-# MAGIC duplicadas + IDs Silver**. Em uma repetição com os mesmos arquivos,
-# MAGIC `merge.num_affected_rows` deve ser zero.
+# MAGIC ## 3. Avançar o progresso após o MERGE
+# MAGIC Em uma falha após o MERGE, o mesmo intervalo pode ser lido na
+# MAGIC próxima tentativa. A chave e a condição de versão mantêm a
+# MAGIC escrita idempotente. Sem versões novas, nenhuma Bronze é lida.
 
 # COMMAND ----------
 
-aceitos = campos.where(~F.col("rejeitado")).withColumn(
-    "hash_conteudo",
-    F.sha2(F.to_json(F.struct(
-        "id", "titulo", "categorias", "fontes", "encerramento_original", "geometrias",
-    )), 256),
-)
-conflitos = (
-    aceitos.groupBy("id", "coletado_em")
-    .agg(F.countDistinct("hash_conteudo").alias("versoes"))
-    .where("versoes > 1")
-    .count()
-)
-if conflitos:
-    raise ValueError(f"{conflitos} IDs têm conteúdo divergente na mesma versão.")
+if lotes:
+    bronze = lotes[0]
+    for lote in lotes[1:]:
+        bronze = bronze.unionByName(lote)
+    resultado = aplicar_lote(bronze)
 
-ordem = Window.partitionBy("id").orderBy(F.desc("coletado_em"), F.asc("arquivo_origem"))
-origem = (
-    aceitos.withColumn("_ordem", F.row_number().over(ordem)).where("_ordem = 1")
-    .select(*spark.table(target).columns)
-)
-ids_distintos = origem.count()
-duplicados = esperados - contagens["rejeitados"] - ids_distintos
-origem.createOrReplaceTempView("eonet_origem_merge")
+    spark.createDataFrame(
+        avancos, "tabela STRING, tabela_id STRING, alvo_id STRING, versao BIGINT"
+    ).createOrReplaceTempView("eonet_avanco_bronze")
+    spark.sql(f"""
+        MERGE INTO {progresso} AS destino
+        USING eonet_avanco_bronze AS origem
+        ON destino.tabela = origem.tabela
+        WHEN MATCHED AND origem.versao > destino.versao THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+else:
+    resultado = {
+        "bronze_registros": 0, "rejeitados": 0, "ocorrencias_duplicadas": 0, "ids_distintos_lote": 0,
+        "regras": {regra: {"violacoes": 0, "acao": acao} for regra, acao in REGRAS.items()},
+        "merge": {"num_affected_rows": 0, "num_inserted_rows": 0, "num_updated_rows": 0, "num_deleted_rows": 0},
+    }
 
-metrics = spark.sql(f"""
-MERGE INTO {target} AS destino
-USING eonet_origem_merge AS origem
-ON destino.id = origem.id
-WHEN MATCHED AND origem.coletado_em > destino.coletado_em
-     AND origem.hash_conteudo <> destino.hash_conteudo THEN UPDATE SET *
-WHEN NOT MATCHED THEN INSERT *
-""").first().asDict()
-
-silver = spark.table(target)
-estado = silver.agg(
-    F.count("*").alias("linhas"),
-    F.countDistinct("id").alias("ids"),
-).first()
-if estado.linhas != estado.ids or estado.ids != ids_distintos:
-    raise ValueError("A Silver diverge dos IDs distintos válidos da Bronze.")
-
-resultado = {
-    "bronze_registros": esperados,
-    "rejeitados": contagens["rejeitados"],
-    "ocorrencias_duplicadas": duplicados,
-    "silver_ids": estado.ids,
-    "regras": {regra: {"violacoes": contagens[regra], "acao": acao} for regra, acao in regras.items()},
-    "merge": metrics,
-}
+resultado["modo_leitura"] = "inicial" if not anteriores else "incremental"
+resultado["versoes_processadas"] = {tabela: versao for tabela, _, _, versao in avancos}
 print(json.dumps(resultado, sort_keys=True))
 dbutils.notebook.exit(json.dumps(resultado, sort_keys=True))

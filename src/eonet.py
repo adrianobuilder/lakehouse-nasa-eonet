@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 API = "https://eonet.gsfc.nasa.gov/api/v3/events"
 CATEGORIES = ("wildfires", "severeStorms")
 RETRYABLE = {429, 500, 502, 503, 504}
+MODOS_EXTRACAO = ("incremental", "sim", "nao")
 
 
 def monthly_windows(start: date, end: date):
@@ -67,9 +68,20 @@ def fetch_window(category: str, start: date, end: date) -> bytes:
         sleep(2 ** attempt)
 
 
+def latest_snapshot(landing: Path, category: str, start: date, end: date):
+    folder = landing / category / f"janela={start}_{end}"
+    return max(folder.glob("*.json"), default=None)
+
+
 def collect_window(landing: Path, category: str, start: date, end: date):
     body = fetch_window(category, start, end)
     expected = count_events(body)
+    previous = latest_snapshot(landing, category, start, end)
+    if previous is not None:
+        saved = previous.read_bytes()
+        if saved == body or json.loads(saved) == json.loads(body):
+            return previous, expected
+
     collected_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     folder = landing / category / f"janela={start}_{end}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -87,6 +99,32 @@ def collect_window(landing: Path, category: str, start: date, end: date):
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return target, expected
+
+
+def refresh_windows(landing: Path, category: str, windows, mode: str, today: date):
+    """Refresh missing or current windows and report responses and new snapshots."""
+    if mode not in MODOS_EXTRACAO:
+        raise ValueError(f"Modo de extração inválido: {mode}")
+
+    consulted = {}
+    written = set()
+    current_month = today.replace(day=1)
+    for start, end in windows:
+        previous = latest_snapshot(landing, category, start, end)
+        if mode == "nao":
+            if previous is None:
+                raise FileNotFoundError(f"Janela sem snapshot na landing: {category} {start} a {end}")
+            continue
+
+        if mode == "incremental" and previous is not None and end < current_month:
+            continue
+
+        snapshot, count = collect_window(landing, category, start, end)
+        consulted[str(start)] = count
+        if snapshot != previous:
+            written.add(snapshot)
+
+    return consulted, written
 
 
 def main():
