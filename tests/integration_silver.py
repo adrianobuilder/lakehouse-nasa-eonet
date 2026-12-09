@@ -101,6 +101,7 @@ def main():
             .config("spark.sql.warehouse.dir", Path(warehouse).as_uri())
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
+            .config("spark.jars.repositories", "https://repo.maven.apache.org/maven2")
         )
         spark = configure_spark_with_delta_pip(builder).getOrCreate()
         try:
