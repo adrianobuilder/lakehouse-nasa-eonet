@@ -2,7 +2,7 @@
 
 Projeto final de engenharia de dados no Databricks Free Edition. O pipeline transforma o catálogo público da NASA EONET em duas tabelas para monitoramento ambiental. Uma mostra a frequência mensal de incêndios florestais e tempestades severas. A outra mede o tempo entre a primeira observação e o encerramento registrado. O recorte inicial é 2025.
 
-[Rodar no Databricks](#rodar-no-databricks) · [Testar localmente](#testar-localmente) · [Consultar os resultados](#consultar-os-resultados) · [Evidências e requisitos do curso](docs/validacao.md)
+[Rodar no Databricks](#rodar-no-databricks) · [Consultar os resultados](#consultar-os-resultados) · [Evidências e requisitos do curso](docs/validacao.md)
 
 ## Perguntas
 
@@ -10,6 +10,19 @@ Projeto final de engenharia de dados no Databricks Free Edition. O pipeline tran
 2. Quantos eventos têm encerramento registrado e qual é a mediana do tempo entre a primeira observação e o encerramento, por categoria?
 
 A análise cobre o catálogo curado pela NASA e pelas fontes indicadas em cada evento. As datas e geometrias representam registros de acompanhamento e podem ser aproximações da extensão do evento. [Documentação da API](https://eonet.gsfc.nasa.gov/docs/v3) · [Curadoria e limitações da NASA](https://eonet.gsfc.nasa.gov/what-is-eonet)
+
+## Clonar e testar localmente
+
+Com Git e Python 3.12, clone a versão estável, rode os testes e consulte uma amostra de janeiro de 2025. O extrator usa a biblioteca padrão do Python. Essa amostra roda no seu computador e grava em `data/landing/`, ignorada pelo Git. A API aceita consultas sem chave.
+
+```sh
+git clone --branch main https://github.com/adrianobuilder/lakehouse-nasa-eonet.git
+cd lakehouse-nasa-eonet
+python -m unittest discover -s tests -v
+python -m src.eonet --categoria wildfires --inicio 2025-01-01 --fim 2025-01-31
+```
+
+O extrator divide o período em janelas mensais inclusivas e consulta os estados aberto e encerrado. Para cada resposta, confere o array `events`, preserva o JSON original e imprime a contagem e o caminho do arquivo. A categoria e as datas organizam a landing. O nome do arquivo registra a hora da coleta UTC e identifica o snapshot em futuras reexecuções.
 
 ## Diagnóstico da coleta inicial
 
@@ -56,88 +69,29 @@ As duas tarefas Bronze reutilizam o mesmo notebook e podem rodar em paralelo dep
 
 ## Rodar no Databricks
 
-### 1. Preparar o ambiente
+Use um workspace Databricks Free Edition com acesso Serverless, permissão para criar catálogo no Unity Catalog e Databricks CLI ≥ 1.0. A API EONET foi acessada sem chave a partir do Job. Use um catálogo próprio por ambiente. O target do bundle `dev` usa `eonet_dev` por padrão. [Instalar a CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install)
 
-- Uma conta com acesso a um workspace do [Databricks Free Edition](https://www.databricks.com/learn/free-edition) e permissão para criar Jobs Serverless e os objetos do pipeline no Unity Catalog.
-- [Git](https://git-scm.com/downloads) e Databricks CLI **1.0.0 ou superior**. Para os testes locais, use [Python 3.12](https://www.python.org/downloads/).
-- A API pública NASA EONET aceita consultas sem chave. O terminal usa OAuth para autenticar no Databricks.
-
-No Windows, abra o PowerShell e instale a CLI. Depois, reabra o terminal.
-
-```powershell
-winget install Databricks.DatabricksCLI
-```
-
-No macOS, com Homebrew, instale a CLI pelo tap oficial.
-
-```sh
-brew install databricks/tap/databricks
-```
-
-Confirme as versões no terminal. Para instalar no Linux ou atualizar uma versão instalada, siga o guia oficial. [Instalação da CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install)
-
-```sh
-git --version
-databricks --version
-```
-
-### 2. Clonar o repositório
-
-No terminal, entre na pasta onde quer guardar o projeto. Clone a `main` e execute as próximas etapas na raiz do clone, onde está o `databricks.yml`.
-
-```sh
-git clone --branch main https://github.com/adrianobuilder/lakehouse-nasa-eonet.git
-cd lakehouse-nasa-eonet
-```
-
-### 3. Autenticar no workspace
-
-Abra o seu workspace no navegador e copie apenas o endereço base, sem o caminho das páginas. Substitua `https://seu-workspace.cloud.databricks.com` no primeiro comando. Conclua o login no navegador e confira se o segundo comando mostra a sua conta. O perfil `eonet` fica em `~/.databrickscfg`. [Autenticação pela CLI](https://docs.databricks.com/aws/en/dev-tools/cli/authentication#oauth-user-to-machine-u2m-authentication)
+Na raiz de um clone, autentique o seu ambiente e valide o bundle. Substitua o host de exemplo pelo endereço do seu workspace. Esse valor fica no perfil local.
 
 ```sh
 databricks auth login --host https://seu-workspace.cloud.databricks.com --profile eonet
-databricks current-user me -p eonet
-```
-
-### 4. Validar e implantar o bundle
-
-O target `dev` cria ou atualiza o Job Serverless no seu workspace. A validação estrita confere a configuração e os caminhos. O catálogo padrão é `eonet_dev`.
-
-```sh
 databricks bundle validate --strict -t dev -p eonet
 databricks bundle deploy -t dev -p eonet
-```
-
-Se você só puder usar um catálogo existente, selecione-o no **Catalog Explorer**. Use o nome real no lugar de `meu_catalogo` e acrescente `--var "catalog=meu_catalogo"` ao `validate`, ao `deploy` e aos dois comandos `run`. O catálogo escolhido precisa permitir a criação dos schemas, volumes e tabelas do projeto.
-
-### 5. Executar a carga e repetir o lote
-
-O primeiro comando preenche as janelas ausentes de 2025 e executa Bronze, Silver e Gold. O segundo reutiliza a mesma landing. Mantenha o catálogo, as datas e os arquivos entre as duas execuções.
-
-```sh
 databricks bundle run eonet_pipeline -t dev -p eonet --params "inicio=2025-01-01,fim=2025-12-31,extrair=incremental"
 databricks bundle run eonet_pipeline -t dev -p eonet --params "inicio=2025-01-01,fim=2025-12-31,extrair=nao"
 ```
 
-### 6. Conferir a execução no workspace
+O padrão `extrair=incremental` consulta janelas ausentes e as do mês corrente em UTC. Use `extrair=sim` com um recorte específico para revisar meses antigos. Um snapshot novo só é gravado quando o JSON difere do mais recente da mesma janela. O modo `extrair=nao` usa a landing existente, preserva os checkpoints e permite repetir o lote sem chamadas à API. Depois de revisar apenas um mês, rode o recorte anual com `extrair=nao` para voltar a publicar a Gold anual.
 
-No Databricks, abra **Jobs & Pipelines**, encontre o Job pelo nome `lakehouse-nasa-eonet` e selecione **Runs**. Abra a segunda execução e confira as cinco tarefas. Nas duas Bronze, espere `janelas_consultadas = 0` e `arquivos_novos = 0`. Na Silver, espere `bronze_registros = 0` e `merge.num_affected_rows = 0`. Abra a tarefa Gold para conferir a reconciliação com a Silver. [Consultas das tabelas Gold](#consultar-os-resultados)
+Se o workspace só permitir um catálogo existente, acrescente `--var "catalog=meu_catalogo"` ao `validate`, `deploy` e `run`. Use um catálogo onde você possa criar os schemas, volumes e tabelas do projeto. O parâmetro por tarefa `categoria` seleciona a tabela, o caminho e o checkpoint.
 
-### Modos de extração e recuperação
-
-| `extrair` | Comportamento |
-| --- | --- |
-| `incremental` (padrão) | Consulta as janelas ausentes e as que alcançam o mês corrente em UTC. Ignora meses que ainda não começaram. Um recorte histórico completo aciona zero chamadas. |
-| `sim` | Reconsulta o recorte solicitado. Use, por exemplo, `inicio=2025-09-01,fim=2025-09-30,extrair=sim` para checar uma revisão de setembro. |
-| `nao` | Confere a existência das janelas na landing e processa arquivos pendentes. Use com o mesmo catálogo e recorte para testar a repetição. |
-
-A landing grava um novo snapshot apenas quando o JSON difere do mais recente da mesma categoria e janela. Mantenha datas de janela estáveis entre execuções. Depois de uma revisão limitada a um mês, execute novamente o recorte anual com `extrair=nao` para republicar a Gold anual. Alterar o catálogo exige validar e fazer deploy com `--var catalog=nome_do_catalogo`.
-
-**Migração e retomada.** Em um catálogo existente, o provisionamento habilita o Change Data Feed nas tabelas Bronze. A primeira Silver após a mudança lê o estado atual uma única vez e reaproveita a tabela de eventos. Se o Job falhar antes de salvar o progresso, repita o run para que o `MERGE` reaplique o intervalo com segurança. Se a janela do Change Data Feed tiver expirado ou uma tabela tiver sido recriada, confira os objetos e reconstrua em um catálogo separado antes de trocar o ambiente usado pelo Job.
+Na primeira execução em um catálogo existente, o provisionamento habilita o Change Data Feed e a Silver lê o estado atual das duas Bronze uma vez. Se uma tarefa falhar antes do avanço do progresso, repita a execução com o mesmo recorte. Para recuperar uma tabela recriada ou histórico expirado, valide a reconstrução em outro catálogo antes de trocar o destino do Job.
 
 ## Consultar os resultados
 
-No workspace, abra **SQL Editor**, selecione o compute disponível e rode as consultas abaixo. Você também pode abrir as tabelas pelo **Catalog Explorer**, em **eonet_dev → gold**. Se usou outro catálogo, substitua `eonet_dev` pelo nome escolhido.
+No Databricks, abra **Jobs & Pipelines** e selecione `lakehouse-nasa-eonet`, com o prefixo do target de desenvolvimento. Em **Runs**, confira as cinco tarefas e suas saídas. Na repetição, as Bronze devem exibir `arquivos_novos = 0`. A Silver deve exibir `bronze_registros = 0` e `merge.num_affected_rows = 0`.
+
+No editor SQL do workspace, consulte a Gold. Se você configurou outro catálogo, substitua `eonet_dev` pelo nome usado no deploy.
 
 ```sql
 SELECT categoria, mes, eventos
@@ -152,23 +106,6 @@ ORDER BY categoria;
 
 A carga validada de 2025 produziu **4.038 incêndios** e **97 tempestades severas** na Gold. Os picos de primeiras observações foram **dezembro para incêndios (655)** e **outubro para tempestades (15)**. A mediana até o encerramento, entre os eventos com duração válida, foi de **4,21 dias** para incêndios e **8,25 dias** para tempestades. Cada tabela mostra o último recorte executado. Uma nova extração pode trazer revisões do catálogo. [Conferência entre as camadas e regras de qualidade](docs/validacao.md)
 
-## Testar localmente
-
-Na raiz do clone, com Python 3.12, verifique a sintaxe, rode os testes unitários e, se quiser testar a API, consulte a amostra de janeiro de 2025. O extrator usa a biblioteca padrão do Python e imprime a contagem e o caminho em `data/landing/`, ignorado pelo Git.
-
-```sh
-python -m compileall -q notebooks src tests
-python -m unittest discover -s tests -v
-python -m src.eonet --categoria wildfires --inicio 2025-01-01 --fim 2025-01-31
-```
-
-O GitHub Actions também roda o teste de integração da Silver com Spark e Delta Lake. Para executá-lo em uma máquina com Java 17 e um ambiente virtual Python 3.12 ativo, instale as dependências abaixo. A primeira execução também baixa os componentes Delta do Maven.
-
-```sh
-python -m pip install pyspark==4.0.1 delta-spark==4.0.0
-python tests/integration_silver.py
-```
-
 ## Colaboração e segurança
 
 O trabalho entra em `dev` com commits por etapa. A versão estável é promovida a `main` por pull request. No Databricks, use um Git folder apontado para este repositório para revisar o código versionado. A branch Git `dev` organiza o código e o target do bundle `dev` isola o deploy.
@@ -177,4 +114,4 @@ O GitHub Actions roda testes locais e Gitleaks, com acesso de leitura ao reposit
 
 ## Resultados verificados
 
-Na entrega original, o Job registrou **4.149** ocorrências em 24 respostas. A Silver consolidou **4.135** IDs após contar 14 ocorrências repetidas. Na repetição com `extrair=nao`, a Bronze registrou zero arquivos novos e o `MERGE` afetou **zero linhas**. As duas Gold preservaram o mesmo total da Silver para cada categoria. [Evidências e conferências da entrega](docs/validacao.md)
+Na entrega original, o Job Serverless completou as quatro tarefas na carga de 2025. A Bronze registrou **4.149** ocorrências em 24 respostas. A Silver consolidou **4.135** IDs após contar 14 ocorrências repetidas. Na repetição com `extrair=nao`, a Bronze registrou zero arquivos novos e o `MERGE` afetou **zero linhas**. As duas Gold preservaram o mesmo total da Silver para cada categoria. [Evidências e conferências](docs/validacao.md)
