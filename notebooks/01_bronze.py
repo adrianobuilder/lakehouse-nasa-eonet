@@ -121,7 +121,7 @@ stream = (
     .withColumn("inicio_janela", F.to_date(F.regexp_extract("_source_file", r"janela=(\d{4}-\d{2}-\d{2})_", 1)))
     .withColumn("fim_janela", F.to_date(F.regexp_extract("_source_file", r"_(\d{4}-\d{2}-\d{2})/", 1)))
     .withColumn("eventos_recebidos", F.json_array_length(F.get_json_object("payload", "$.events")))
-    .writeStream.option("checkpointLocation", checkpoint)
+    .writeStream.format("delta").option("checkpointLocation", checkpoint)
     .trigger(availableNow=True)
     .toTable(tabela)
 )

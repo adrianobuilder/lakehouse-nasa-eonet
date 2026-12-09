@@ -50,7 +50,7 @@ def gravar_snapshot(spark, dia, titulo):
     }
     linhas = [(json.dumps({"events": [evento]}), f"/landing/{dia}.json", datetime(2025, 1, dia, tzinfo=timezone.utc), 1)]
     schema = "payload STRING, _source_file STRING, coletado_em TIMESTAMP, eventos_recebidos INT"
-    spark.createDataFrame(linhas, schema).write.mode("append").saveAsTable(BRONZE)
+    spark.createDataFrame(linhas, schema).write.format("delta").mode("append").saveAsTable(BRONZE)
 
 
 def verificar_incremental(spark):
@@ -97,6 +97,7 @@ def main():
             .appName("eonet-silver-incremental")
             .config("spark.ui.enabled", "false")
             .config("spark.sql.shuffle.partitions", "2")
+            .config("spark.databricks.delta.snapshotPartitions", "2")
             .config("spark.sql.session.timeZone", "UTC")
             .config("spark.sql.warehouse.dir", Path(warehouse).as_uri())
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
