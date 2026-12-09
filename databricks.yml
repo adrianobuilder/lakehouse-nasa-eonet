@@ -16,7 +16,7 @@ resources:
     eonet_pipeline:
       name: lakehouse-nasa-eonet
       max_concurrent_runs: 1
-      performance_target: PERFORMANCE_OPTIMIZED
+      performance_target: STANDARD
       tags:
         aidevkit_project: ai-dev-kit
       parameters:
@@ -27,11 +27,17 @@ resources:
         - name: fim
           default: "2025-12-31"
         - name: extrair
-          default: "sim"
+          default: "incremental"
         - name: project_root
           default: ${workspace.file_path}
       tasks:
+        - task_key: provisionamento
+          timeout_seconds: 900
+          notebook_task:
+            notebook_path: ./notebooks/00_provisionamento.py
         - task_key: bronze_incendios
+          depends_on:
+            - task_key: provisionamento
           timeout_seconds: 1200
           notebook_task:
             notebook_path: ./notebooks/01_bronze.py
@@ -39,7 +45,7 @@ resources:
               categoria: wildfires
         - task_key: bronze_tempestades
           depends_on:
-            - task_key: bronze_incendios
+            - task_key: provisionamento
           timeout_seconds: 1200
           notebook_task:
             notebook_path: ./notebooks/01_bronze.py
