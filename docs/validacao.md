@@ -2,6 +2,8 @@
 
 **Fonte e recorte.** API pública NASA EONET v3. Eventos observados em 2025 nas categorias `wildfires` e `severeStorms`, com os estados aberto e encerrado. As perguntas da Gold cobrem a frequência mensal e o tempo até o encerramento registrado. [Contrato da API](https://eonet.gsfc.nasa.gov/docs/v3)
 
+As contagens e os IDs de execução desta página são da entrega original. O Job atual acrescenta provisionamento dedicado, extração seletiva e leitura incremental na Silver. [Código da entrega original](https://github.com/adrianobuilder/lakehouse-nasa-eonet/tree/0d14d814ee8a4512f8c2822fa1616d8e81250ef9)
+
 ## API, landing e Bronze
 
 O Job buscou uma resposta original por mês e por categoria, sem limite de amostragem. Cada linha da tabela representa uma resposta. A contagem é o tamanho de `events` no JSON recebido, conferida nos bytes do arquivo e na linha correspondente da Bronze.
@@ -66,16 +68,22 @@ Saída do segundo `MERGE`, com `extrair=nao`:
 }
 ```
 
-Para reproduzir a prova, execute os dois comandos de run do README em sequência e consulte a saída das quatro tarefas. O catálogo pode revisar os dados em novas extrações, então valide a reconciliação de cada execução com a sua própria landing.
+Para conferir a versão atual, execute os dois comandos de run do README em sequência. O catálogo pode revisar os dados em novas extrações, então valide as contagens com a landing da execução.
+
+## Conferir a carga incremental
+
+1. Na primeira execução, confira o modo `inicial` da Silver, as duas entradas em `silver.progresso_bronze` e a reconciliação da Gold.
+2. Repita o recorte histórico com `extrair=incremental`. Com a landing completa, espere zero janelas consultadas e zero snapshots novos. Na Silver, espere modo `incremental`, zero registros Bronze lidos, nenhuma versão nova processada e zero linhas afetadas.
+3. Em um catálogo de validação, estenda o recorte para incluir uma janela ausente. Confira que só a janela ausente foi buscada e que a Silver lê apenas as versões novas das Bronze. Repita com `extrair=nao` e compare as contagens Gold.
 
 ## Requisitos do curso
 
 | Item | Evidência no projeto |
 | --- | --- |
-| 1. Unity Catalog | A Bronze provisiona `eonet_dev` por padrão, os schemas `bronze`, `silver` e `gold` e o volume `bronze.landing`. [Criação no notebook](../notebooks/01_bronze.py) |
+| 1. Unity Catalog | A tarefa de provisionamento cria `eonet_dev` por padrão, os schemas `bronze`, `silver` e `gold` e o volume `bronze.landing`. [Criação no notebook](../notebooks/00_provisionamento.py) |
 | 2. Extração e landing | A extração preserva 24 respostas JSON, organizadas por categoria e janela mensal. O número de eventos é conferido por arquivo. [Extrator](../src/eonet.py) · [Conferência API, landing e Bronze](#api-landing-e-bronze) |
 | 3. Bronze parametrizada | O widget `categoria` seleciona o destino e os caminhos de landing e checkpoint no mesmo notebook. [Widgets e destinos](../notebooks/01_bronze.py) |
-| 4. Contrato e idempotência da Silver | A tabela tem tipos explícitos, comentários e uma linha por ID. O `MERGE` usa ID, versão de coleta e hash. A repetição afetou zero linhas. [Contrato e MERGE](../notebooks/02_silver.py) · [Resultado da repetição](#job-e-idempotência) |
+| 4. Contrato e idempotência da Silver | A tabela tem tipos explícitos, comentários e uma linha por ID. O `MERGE` usa ID e versão de coleta. [Contrato e MERGE](../notebooks/02_silver.py) · [Resultado da repetição original](#job-e-idempotência) |
 | 5. Qualidade da Silver | Quatro regras registram violações e tratamento. A carga rejeitou zero registros, marcou 85 encerramentos inválidos e consolidou 14 ocorrências duplicadas. [Contagens e decisões](#bronze-e-silver) |
 | 6. Duas tabelas Gold | As duas tabelas são criadas com SQL, têm comentários e reconciliam os totais por categoria com a Silver. [SQL e conferências](../notebooks/03_gold.py) · [Resultados](#silver-e-gold) |
 | 7. GitHub e Git Folder | O repositório público contém os três notebooks e o bundle, com commits por etapa. O Git Folder do Databricks acompanha a `main`. [Histórico de commits](https://github.com/adrianobuilder/lakehouse-nasa-eonet/commits/main/) |
